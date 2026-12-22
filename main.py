@@ -1,51 +1,52 @@
-"""Sandbox entrypoint for predicted-crypto-race-01 (Python 3.11+, stdlib only).
+"""Offline sandbox shim for the predicted crypto race entry.
 
-The make.fun grading sandbox runs offline with no environment secrets. Its
-only job is to copy the bind receipt ``PREDICTED.json`` from the bot
-directory to the output directory, byte for byte. Live trading happens
-outside the sandbox in ``bot.py`` on the entrant's own machine.
+The live trading logic runs elsewhere. Inside the make.fun sandbox there
+is no network and nothing to trade with, so this entrypoint has exactly
+one job: hand the checker an untouched copy of the bind receipt file.
 """
 
-from __future__ import annotations
-
 import os
-import shutil
 import sys
 from pathlib import Path
 
-# The bind receipt filename is fixed by the race rules; keep it in one
-# place so the source lookup and the copy target can never drift apart.
 RECEIPT_NAME = "PREDICTED.json"
 
 
-def resolve_source(bot_dir: Path) -> Path:
-    """Return the PREDICTED.json to copy, preferring the bot directory.
-
-    Falls back to the directory containing this script, which is where the
-    receipt lives in the repository layout.
-    """
-    candidate = bot_dir / RECEIPT_NAME
-    if candidate.is_file():
-        return candidate
-    return Path(__file__).resolve().parent / RECEIPT_NAME
+def candidate_sources():
+    """Yield receipt paths in the order they should be tried."""
+    configured = os.environ.get("MAKEFUN_BOT_DIR")
+    if configured:
+        yield Path(configured) / RECEIPT_NAME
+        return
+    yield Path("/bot") / RECEIPT_NAME
+    yield Path(__file__).resolve().parent / RECEIPT_NAME
 
 
-def main() -> int:
-    bot_dir = Path(os.environ.get("MAKEFUN_BOT_DIR", "/bot"))
-    output_dir = Path(os.environ.get("MAKEFUN_OUTPUT_DIR", "/output"))
-    source = resolve_source(bot_dir)
-    if not source.is_file():
-        print(f"PREDICTED.json not found in {bot_dir} or script directory",
-              file=sys.stderr)
+def locate_receipt():
+    """Return the first existing receipt path, or None if there is none."""
+    for path in candidate_sources():
+        if path.is_file():
+            return path
+    return None
+
+
+def deliver(receipt_path):
+    """Copy the receipt bytes verbatim into the output directory."""
+    payload = receipt_path.read_bytes()
+    destination_dir = Path(os.environ.get("MAKEFUN_OUTPUT_DIR", "/output"))
+    destination_dir.mkdir(parents=True, exist_ok=True)
+    (destination_dir / RECEIPT_NAME).write_bytes(payload)
+
+
+def run():
+    receipt_path = locate_receipt()
+    if receipt_path is None:
+        looked = ", ".join(str(path) for path in candidate_sources())
+        print(f"error: {RECEIPT_NAME} not found (looked in: {looked})", file=sys.stderr)
         return 1
-    try:
-        output_dir.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(source, output_dir / RECEIPT_NAME)
-    except OSError as exc:
-        print(f"could not copy PREDICTED.json: {exc}", file=sys.stderr)
-        return 1
+    deliver(receipt_path)
     return 0
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    sys.exit(run())
